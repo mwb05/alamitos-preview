@@ -23,10 +23,8 @@ Source content archive: `..\_source\content-inventory.md`.
 
 ## Before going live — action items
 
-1. **Formspree placeholder.** The footer contact form on every main page posts to
-   `https://formspree.io/f/PLACEHOLDER`. Create a Formspree form (free tier is fine) and
-   replace `PLACEHOLDER` with the real form ID in all 7 main pages (find/replace).
-   The old Zyro form posted to Hostinger's builder backend, which goes away with the old site.
+1. **Contact form: done.** The footer contact form on every main page posts to the Alamitos
+   Formspree form `https://formspree.io/f/mgakanwq` (set up 2026-11-15 on Matt's Formspree account).
 
 2. **Employee Resources content is missing.** The old page was password-gated by Hostinger's
    builder and its content could not be archived. The new page is a dignified placeholder
