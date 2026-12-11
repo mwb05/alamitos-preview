@@ -59,8 +59,11 @@
     var el = $('#toast');
     el.textContent = t; el.hidden = false;
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(function () { el.hidden = true; }, 4000);
+    toastTimer = setTimeout(function () { el.hidden = true; }, 6000);
   }
+  // An edit's id is made here, once per draft, so a double click or a retry after a network blip
+  // saves ONE edit: Jarvis keeps the first copy of an id (lib/siteEditor/store.js addEdit).
+  function newEditId() { return 'ed_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8).replace(/[^a-z0-9]/g, '0'); }
   function apiBase() { return (store.get('api') || DEFAULT_API).replace(/\/+$/, ''); }
   function siteById(id) { for (var i = 0; i < SITES.length; i++) if (SITES[i].id === id) return SITES[i]; return null; }
 
@@ -401,6 +404,7 @@
     b.disabled = ed.busy || running || !pending;
     b.textContent = running ? 'Applying…' : ('Submit ' + (pending ? pending + ' edit' + (pending === 1 ? '' : 's') : 'edits'));
     $('#clear').disabled = ed.busy;
+    var add = $('#draft-add'); if (add) add.disabled = ed.busy;
   }
 
   // ── the frame ───────────────────────────────────────────────────────────────────────────────
@@ -529,7 +533,16 @@
     var edit = {};
     for (var k in cur.info) edit[k] = cur.info[k];
     edit.kind = 'replace'; edit.before = cur.before; edit.after = after; edit.page = pathFromFrame(); edit.viewport = ed.viewport;
-    post({ op: 'add', edit: edit }).then(function (j) { if (j && j.ok) say('Text edit saved.'); });
+    edit.id = newEditId();
+    post({ op: 'add', edit: edit }).then(function (j) {
+      if (j && j.ok) { say('Saved. Matt can see this edit now; press Submit when you are done.'); return; }
+      // Not saved (no connection, Jarvis busy): reopen it as a draft so the typed text is not lost.
+      if (!ed || ed.locked) return;
+      ed.draft = cur.info; ed.draft.el = el; ed.draft.canInline = true; ed.draft.after = after; ed.draft.id = edit.id;
+      ed.draftMode = 'replace';
+      el.classList.add('jse-pin');
+      renderDraft();
+    });
   }
 
   function jumpTo(selector) {
@@ -574,7 +587,7 @@
       return '<button type="button" class="pinbadge ' + s.cls + '" data-id="' + esc(p.id) + '" style="left:' + Math.max(0, p.x - 10) + 'px;top:' + Math.max(0, p.y - 10) + 'px" title="Open this edit">' + p.n + '</button>';
     }).join('');
     $$('#pins .pinbadge').forEach(function (b) {
-      b.addEventListener('click', function () { ed.open = b.getAttribute('data-id'); ed.tab = 'all'; renderPanel(); setPanel(true); });
+      b.addEventListener('click', function () { ed.open = b.getAttribute('data-id'); ed.tab = 'all'; ed.listDirty = false; renderPanel(true); setPanel(true); });
     });
   }
 
@@ -614,14 +627,15 @@
   }
   function saveDraft() {
     var d = ed.draft;
-    if (!d) return;
+    if (!d || ed.busy) return;
     rememberDraftText();
-    var edit = { selector: d.selector, domPath: d.domPath, tag: d.tag, section: d.section, text: d.text, html: d.html, rect: d.rect, scrollY: d.scrollY, page: pathFromFrame(), viewport: ed.viewport };
+    if (!d.id) d.id = newEditId();
+    var edit = { id: d.id, selector: d.selector, domPath: d.domPath, tag: d.tag, section: d.section, text: d.text, html: d.html, rect: d.rect, scrollY: d.scrollY, page: pathFromFrame(), viewport: ed.viewport };
     if (ed.draftMode === 'replace') { edit.kind = 'replace'; edit.before = d.text; edit.after = norm(d.after); }
     else { edit.kind = 'instruction'; edit.instruction = norm(d.instruction); }
     if (edit.kind === 'instruction' && !edit.instruction) { say('Type what you want changed.'); return; }
     if (edit.kind === 'replace' && (!edit.after || edit.after === edit.before)) { say('Type the new text.'); return; }
-    post({ op: 'add', edit: edit }).then(function (j) { if (j && j.ok) { say('Edit added.'); cancelDraft(); } });
+    post({ op: 'add', edit: edit }).then(function (j) { if (j && j.ok) { say('Saved. Matt can see this edit now; press Submit when you are done.'); if (ed && ed.draft === d) cancelDraft(); } });
   }
   function cancelDraft() {
     if (!ed) return;
@@ -636,7 +650,7 @@
     post({ op: 'submit' }).then(function (j) {
       if (!j || !j.ok) return;
       if (j.mode === 'direct') say('Applying ' + n + ' text edit' + (n === 1 ? '' : 's') + ' now; the live site updates in a few minutes.');
-      else say('Sent to Jarvis' + (j.note || '') + '. It usually lands within the hour.');
+      else say('Sent to Jarvis. ' + n + ' edit' + (n === 1 ? '' : 's') + ' will be made, usually within the hour; each one turns Done here when it is live.');
     });
   }
 
@@ -651,7 +665,7 @@
     $('#tabs').innerHTML = TABS.map(function (t) {
       return '<button type="button" data-tab="' + t[0] + '"' + (ed.tab === t[0] ? ' class="on"' : '') + '>' + t[1] + (c[t[0]] ? '<i>' + c[t[0]] + '</i>' : '') + '</button>';
     }).join('');
-    $$('#tabs button').forEach(function (b) { b.addEventListener('click', function () { ed.tab = b.getAttribute('data-tab'); renderPanel(); }); });
+    $$('#tabs button').forEach(function (b) { b.addEventListener('click', function () { ed.tab = b.getAttribute('data-tab'); ed.listDirty = false; renderPanel(true); }); });
   }
   function renderBatches() {
     var running = (ed.data && ed.data.batches || []).filter(function (b) { return b.status === 'running'; });
@@ -666,11 +680,15 @@
         + '</div>';
     }).join('');
   }
-  function renderPanel() {
+  function renderPanel(force) {
     renderTabs();
     renderBatches();
     renderButtons();
     renderDrawerBtn();
+    // Someone is retyping an open edit: leave the list alone until they save or close it, so the
+    // background refresh does not throw their typing away.
+    if (!force && ed.listDirty && document.querySelector('#list textarea')) return;
+    ed.listDirty = false;
     var c = counts();
     $('#foot').hidden = !(c.done || c.failed);
     var shown = ed.edits.filter(function (e) { return ed.tab === 'all' || e.status === ed.tab || (ed.tab === 'failed' && e.status === 'rejected'); });
@@ -684,14 +702,14 @@
       var id = li.getAttribute('data-id');
       var e = ed.edits.filter(function (x) { return x.id === id; })[0];
       if (!e) return;
-      $('.item-row', li).addEventListener('click', function () { ed.open = ed.open === id ? null : id; renderPanel(); });
+      $('.item-row', li).addEventListener('click', function () { ed.open = ed.open === id ? null : id; ed.listDirty = false; renderPanel(true); });
       var jump = $('[data-act="jump"]', li); if (jump) jump.addEventListener('click', function () { jumpToEdit(e); });
       var save = $('[data-act="save"]', li); if (save) save.addEventListener('click', function () {
         var ta = $('textarea', li);
         var patch = e.kind === 'replace' ? { after: norm(ta.value) } : { instruction: ta.value.trim() };
-        post({ op: 'update', id: id, patch: patch }).then(function (j) { if (j && j.ok) say('Saved.'); });
+        post({ op: 'update', id: id, patch: patch }).then(function (j) { if (j && j.ok) { ed.listDirty = false; renderPanel(true); say('Saved. Matt sees the new wording.'); } });
       });
-      var ta = $('textarea', li); if (ta) ta.addEventListener('input', function () { var s = $('[data-act="save"]', li); if (s) s.hidden = false; });
+      var ta = $('textarea', li); if (ta) ta.addEventListener('input', function () { ed.listDirty = true; var s = $('[data-act="save"]', li); if (s) s.hidden = false; });
       var del = $('[data-act="delete"]', li); if (del) del.addEventListener('click', function () { if (window.confirm('Delete this edit?')) post({ op: 'delete', id: id }); });
       var retry = $('[data-act="retry"]', li); if (retry) retry.addEventListener('click', function () { post({ op: 'update', id: id, patch: { status: 'pending' } }); });
     });
